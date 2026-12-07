@@ -537,16 +537,26 @@ const directory = (path: readonly string[], description?: string): HaneokaResour
     ...(description ? { description } : {}),
   });
 
-const modelPresentation = (item: Record<string, unknown>): Readonly<Record<string, unknown>> =>
-  Object.freeze(
-    Object.fromEntries(
+const modelPresentation = (
+  item: Record<string, unknown>,
+  character?: Record<string, unknown>,
+): Readonly<Record<string, unknown>> =>
+  Object.freeze({
+    ...Object.fromEntries(
       [
         "title",
         "live2dName",
         "characterName",
         "characterKey",
+        "characterId",
+        "bandId",
         "live2dKey",
+        "modelType",
+        "quality",
+        "costumeId",
+        "subCharacter",
         "faceImage",
+        "thumbnailImage",
         "preview",
         "family",
         "spineVersion",
@@ -556,7 +566,9 @@ const modelPresentation = (item: Record<string, unknown>): Readonly<Record<strin
         .filter((key) => item[key] !== undefined)
         .map((key) => [key, item[key]]),
     ),
-  );
+    ...(character?.faceImage ? { faceImage: character.faceImage } : {}),
+    ...(!item.characterName && character?.characterName ? { characterName: character.characterName } : {}),
+  });
 
 export const createHaneokaResourceBrowser = (adapter: HaneokaResourceBrowserAdapter): AltairHaneokaResourceBrowser => {
   const localize = (value: unknown): string => adapter.localize?.(value) || String(value ?? "");
@@ -590,13 +602,26 @@ export const createHaneokaResourceBrowser = (adapter: HaneokaResourceBrowserAdap
     const labels = new Map<string, string>();
 
     if (pathStartsWith(path, LIVE2D_ROOT)) {
-      const models = record(await fetchCatalog(release, "live2d", "collection", signal));
-      for (const item of Object.values(models).map(record)) {
+      const [modelsValue, charactersValue] = await Promise.all([
+        fetchCatalog(release, "live2d", "collection", signal),
+        fetchCatalog(release, "characters", "collection", signal).catch(() => {
+          assertActive(signal);
+          return undefined;
+        }),
+      ]);
+      const characters = new Map<string, Record<string, unknown>>();
+      for (const character of Object.values(record(charactersValue)).map(record)) {
+        const id = String(character.characterId ?? "");
+        if (id && id !== "0") characters.set(id, character);
+      }
+      for (const item of Object.values(record(modelsValue)).map(record)) {
         const key = String(item.live2dKey ?? "");
         if (!key) continue;
         const resourcePath = [...LIVE2D_ROOT, `${safeFilePart(key, "model")}.live2d`];
         const preview = record(item.preview);
-        const previewUrl = String(preview.image ?? preview.runtime ?? "");
+        const previewUrl = [preview.image, preview.runtime, item.thumbnailImage, item.faceImage]
+          .find((value): value is string => typeof value === "string" && Boolean(value.trim()));
+        const character = characters.get(String(item.characterId ?? ""));
         files.push(
           Object.freeze({
             kind: "file",
@@ -606,7 +631,7 @@ export const createHaneokaResourceBrowser = (adapter: HaneokaResourceBrowserAdap
             description: localize(item.characterName) || localize(item.title) || String(item.live2dName ?? key),
             meta: String(item.sourcePath ?? key),
             media: "live2d",
-            presentation: { kind: "live2d" as const, data: modelPresentation(item) },
+            presentation: { kind: "live2d" as const, data: modelPresentation(item, character) },
             ...(previewUrl
               ? {
                   preview: Object.freeze({
@@ -721,6 +746,7 @@ export const createHaneokaResourceBrowser = (adapter: HaneokaResourceBrowserAdap
           const song = record(source);
           if (!song.musicUrl) continue;
           const musicId = String(song.musicId ?? "");
+          if (!musicId) continue;
           const label = localize(song.musicTitle) || `#${musicId}`;
           items.push({
             key: `song:${musicId}`,
@@ -742,10 +768,10 @@ export const createHaneokaResourceBrowser = (adapter: HaneokaResourceBrowserAdap
           });
         }
       }
-      const seenUrls = new Set<string>();
+      const seenKeys = new Set<string>();
       for (const item of items) {
-        if (seenUrls.has(item.playableUrl)) continue;
-        seenUrls.add(item.playableUrl);
+        if (seenKeys.has(item.key)) continue;
+        seenKeys.add(item.key);
         files.push(audioFile(item));
       }
     }
