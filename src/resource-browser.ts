@@ -540,6 +540,7 @@ const directory = (path: readonly string[], description?: string): HaneokaResour
 const modelPresentation = (
   item: Record<string, unknown>,
   character?: Record<string, unknown>,
+  band?: Record<string, unknown>,
 ): Readonly<Record<string, unknown>> =>
   Object.freeze({
     ...Object.fromEntries(
@@ -568,6 +569,7 @@ const modelPresentation = (
     ),
     ...(character?.faceImage ? { faceImage: character.faceImage } : {}),
     ...(!item.characterName && character?.characterName ? { characterName: character.characterName } : {}),
+    ...(band ? { bandName: band.bandName, bandImage: band.icon || band.logo } : {}),
   });
 
 export const createHaneokaResourceBrowser = (adapter: HaneokaResourceBrowserAdapter): AltairHaneokaResourceBrowser => {
@@ -592,6 +594,12 @@ export const createHaneokaResourceBrowser = (adapter: HaneokaResourceBrowserAdap
     return value;
   };
 
+  const optionalCollection = (release: string, resource: string, signal: AbortSignal) =>
+    fetchCatalog(release, resource, "collection", signal).catch(() => {
+      assertActive(signal);
+      return undefined;
+    });
+
   const browse = async (request: HaneokaResourceBrowseRequest): Promise<HaneokaResourceBrowseResult> => {
     const release = request.release.trim();
     if (!release) throw new TypeError("Haneoka resource browsing requires a release");
@@ -602,17 +610,20 @@ export const createHaneokaResourceBrowser = (adapter: HaneokaResourceBrowserAdap
     const labels = new Map<string, string>();
 
     if (pathStartsWith(path, LIVE2D_ROOT)) {
-      const [modelsValue, charactersValue] = await Promise.all([
+      const [modelsValue, charactersValue, bandsValue] = await Promise.all([
         fetchCatalog(release, "live2d", "collection", signal),
-        fetchCatalog(release, "characters", "collection", signal).catch(() => {
-          assertActive(signal);
-          return undefined;
-        }),
+        optionalCollection(release, "characters", signal),
+        optionalCollection(release, "bands", signal),
       ]);
-      const characters = new Map<string, Record<string, unknown>>();
+      const characters = new Map<number, Record<string, unknown>>();
       for (const character of Object.values(record(charactersValue)).map(record)) {
-        const id = String(character.characterId ?? "");
-        if (id && id !== "0") characters.set(id, character);
+        const id = Number(character.characterId);
+        if (id > 0) characters.set(id, character);
+      }
+      const bands = new Map<number, Record<string, unknown>>();
+      for (const band of Object.values(record(bandsValue)).map(record)) {
+        const id = Number(band.bandId);
+        if (id > 0) bands.set(id, band);
       }
       for (const item of Object.values(record(modelsValue)).map(record)) {
         const key = String(item.live2dKey ?? "");
@@ -621,7 +632,8 @@ export const createHaneokaResourceBrowser = (adapter: HaneokaResourceBrowserAdap
         const preview = record(item.preview);
         const previewUrl = [preview.image, preview.runtime, item.thumbnailImage, item.faceImage]
           .find((value): value is string => typeof value === "string" && Boolean(value.trim()));
-        const character = characters.get(String(item.characterId ?? ""));
+        const character = characters.get(Number(item.characterId));
+        const band = bands.get(Number(item.bandId));
         files.push(
           Object.freeze({
             kind: "file",
@@ -631,7 +643,7 @@ export const createHaneokaResourceBrowser = (adapter: HaneokaResourceBrowserAdap
             description: localize(item.characterName) || localize(item.title) || String(item.live2dName ?? key),
             meta: String(item.sourcePath ?? key),
             media: "live2d",
-            presentation: { kind: "live2d" as const, data: modelPresentation(item, character) },
+            presentation: { kind: "live2d" as const, data: modelPresentation(item, character, band) },
             ...(previewUrl
               ? {
                   preview: Object.freeze({
