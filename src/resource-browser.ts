@@ -733,7 +733,7 @@ export const createHaneokaResourceBrowser = (adapter: HaneokaResourceBrowserAdap
         items.push({
           key: `master:${key}`,
           label,
-          meta: `${category} · ${String(value.cueSheetName ?? value.soundId ?? key)}`,
+          meta: `${category}, ${String(value.cueSheetName ?? value.soundId ?? key)}`,
           playableUrl: String(value.playableUrl),
           usage: audioUsage,
           value,
